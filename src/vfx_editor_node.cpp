@@ -1914,6 +1914,7 @@ Dictionary VFXEditorNode::_capture_gizmo_undo_state() const {
 
 void VFXEditorNode::restore_gizmo_undo_state(const Dictionary& state) {
     const String kind = state.get("kind", String());
+    UtilityFunctions::print("[UNDO-RESTORE] ENTER kind=", kind);
 
     if (kind == "mesh") {
         Ref<VFXMesh> snapshot = state.get("mesh", Ref<VFXMesh>());
@@ -1956,17 +1957,38 @@ void VFXEditorNode::restore_gizmo_undo_state(const Dictionary& state) {
     if (kind == "objects") {
         Array nodes = state.get("nodes", Array());
         Array transforms = state.get("transforms", Array());
+        UtilityFunctions::print(
+            "[UNDO-RESTORE] nodes=", nodes.size(),
+            " transforms=", transforms.size()
+        );
+
         const int count = MIN(nodes.size(), transforms.size());
         for (int i = 0; i < count; ++i) {
             Ref<VFXSceneNode> node = nodes[i];
+            UtilityFunctions::print(
+                "[UNDO-RESTORE] index=", i,
+                " valid=", node.is_valid()
+            );
+
             if (node.is_valid()) {
-                Transform3D transform = transforms[i];
-                node->set_local_transform(transform);
+                Transform3D current_transform = node->get_local_transform();
+                Transform3D target_transform = transforms[i];
+                UtilityFunctions::print(
+                    "[UNDO-RESTORE] current=", current_transform.origin,
+                    " restoring=", target_transform.origin
+                );
+
+                node->set_local_transform(target_transform);
+                UtilityFunctions::print(
+                    "[UNDO-RESTORE] applied=", node->get_local_transform().origin
+                );
             }
         }
+
         _update_scene_visual_transforms();
         _update_gizmo_for_selection();
         if (scene.is_valid()) mark_scene_dirty();
+        UtilityFunctions::print("[UNDO-RESTORE] COMPLETE");
         return;
     }
 
