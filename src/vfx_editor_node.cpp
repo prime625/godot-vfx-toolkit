@@ -146,6 +146,11 @@ void VFXEditorNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("on_touch_down", "ray_origin", "ray_dir", "screen_pos"), &VFXEditorNode::on_touch_down);
     ClassDB::bind_method(D_METHOD("on_touch_up"), &VFXEditorNode::on_touch_up);
     ClassDB::bind_method(D_METHOD("on_touch_drag", "ray_origin", "ray_dir"), &VFXEditorNode::on_touch_drag);
+    ClassDB::bind_method(D_METHOD("restore_gizmo_undo_state", "state"), &VFXEditorNode::restore_gizmo_undo_state);
+    ADD_SIGNAL(MethodInfo("gizmo_transform_committed",
+        PropertyInfo(Variant::DICTIONARY, "before"),
+        PropertyInfo(Variant::DICTIONARY, "after"),
+        PropertyInfo(Variant::STRING, "label")));
 
     ClassDB::bind_integer_constant(get_class_static(), "", "GIZMO_TRANSLATE", GIZMO_TRANSLATE);
     ClassDB::bind_integer_constant(get_class_static(), "", "GIZMO_ROTATE", GIZMO_ROTATE);
@@ -1841,6 +1846,136 @@ int VFXEditorNode::on_touch_down(const Vector3& ray_origin, const Vector3& ray_d
 }
 
 
+
+
+Dictionary VFXEditorNode::_capture_gizmo_undo_state() const {
+    Dictionary state;
+
+    // Mesh edit mode: a native deep copy preserves half-edge topology and
+    // editable attributes, not just the rendered ArrayMesh.
+    if (edit_mode != MODE_OBJECT && mesh.is_valid()) {
+        state["kind"] = "mesh";
+        state["label"] = "Transform Mesh Elements";
+        state["mesh"] = mesh->duplicate_mesh();
+        state["target_node"] = active_scene_node;
+        return state;
+    }
+
+    // Bone gizmos can affect a connected parent joint and a mirrored bone.
+    // Capture every local pose so the complete affected hierarchy is exact.
+    if (edit_mode == MODE_OBJECT && selected_bone >= 0 && skeleton.is_valid()) {
+        state["kind"] = "skeleton";
+        state["label"] = "Transform Bone";
+        state["skeleton"] = skeleton;
+        Array poses;
+        const int count = skeleton->get_bone_count();
+        poses.resize(count);
+        for (int i = 0; i < count; ++i) {
+            Basis basis(skeleton->get_bone_local_rotation(i));
+            basis = basis.scaled(skeleton->get_bone_local_scale(i));
+            Transform3D pose;
+            pose.set_basis(basis);
+            pose.set_origin(skeleton->get_bone_local_position(i));
+            poses[i] = pose;
+        }
+        state["poses"] = poses;
+        return state;
+    }
+
+    // Object mode: capture all selected nodes, including multi-selection.
+    if (edit_mode == MODE_OBJECT && active_scene_node.is_valid()) {
+        state["kind"] = "objects";
+        state["label"] = "Transform Object";
+        Array nodes;
+        Array transforms;
+        if (!selected_scene_nodes.empty()) {
+            for (const Ref<VFXSceneNode>& node : selected_scene_nodes) {
+                if (node.is_valid()) {
+                    nodes.push_back(node);
+                    transforms.push_back(node->get_local_transform());
+                }
+            }
+        }
+        if (nodes.is_empty()) {
+            nodes.push_back(active_scene_node);
+            transforms.push_back(active_scene_node->get_local_transform());
+        }
+        state["nodes"] = nodes;
+        state["transforms"] = transforms;
+        return state;
+    }
+
+    // Fallback for direct/non-scene gizmo contexts.
+    state["kind"] = "gizmo";
+    state["label"] = "Transform";
+    state["transform"] = gizmo_transform;
+    return state;
+}
+
+void VFXEditorNode::restore_gizmo_undo_state(const Dictionary& state) {
+    const String kind = state.get("kind", String());
+
+    if (kind == "mesh") {
+        Ref<VFXMesh> snapshot = state.get("mesh", Ref<VFXMesh>());
+        Ref<VFXSceneNode> target = state.get("target_node", Ref<VFXSceneNode>());
+        if (snapshot.is_null()) return;
+
+        Ref<VFXMesh> restored = snapshot->duplicate_mesh();
+        if (target.is_valid()) {
+            target->set_mesh(restored);
+        }
+        set_vfx_mesh(restored);
+        _update_godot_mesh();
+        _build_selection_mesh();
+        _update_gizmo_for_selection();
+        if (scene.is_valid()) mark_scene_dirty();
+        return;
+    }
+
+    if (kind == "skeleton") {
+        Ref<VFXSkeleton> target_skeleton = state.get("skeleton", Ref<VFXSkeleton>());
+        Array poses = state.get("poses", Array());
+        if (target_skeleton.is_null()) return;
+
+        const int count = MIN(target_skeleton->get_bone_count(), poses.size());
+        for (int i = 0; i < count; ++i) {
+            Transform3D pose = poses[i];
+            target_skeleton->set_bone_pose(i, pose);
+        }
+        target_skeleton->update_transforms();
+        if (target_skeleton == skeleton) {
+            _build_skeleton_mesh();
+            gizmo_transform = _get_bone_gizmo_transform(selected_bone);
+            if (gizmo_node) gizmo_node->set_global_transform(_get_visual_gizmo_transform());
+        }
+        if (scene.is_valid()) mark_scene_dirty();
+        else if (auto_update) _update_godot_mesh();
+        return;
+    }
+
+    if (kind == "objects") {
+        Array nodes = state.get("nodes", Array());
+        Array transforms = state.get("transforms", Array());
+        const int count = MIN(nodes.size(), transforms.size());
+        for (int i = 0; i < count; ++i) {
+            Ref<VFXSceneNode> node = nodes[i];
+            if (node.is_valid()) {
+                Transform3D transform = transforms[i];
+                node->set_local_transform(transform);
+            }
+        }
+        _update_scene_visual_transforms();
+        _update_gizmo_for_selection();
+        if (scene.is_valid()) mark_scene_dirty();
+        return;
+    }
+
+    if (kind == "gizmo") {
+        gizmo_transform = state.get("transform", Transform3D());
+        _update_gizmo_for_selection();
+        _build_gizmo_mesh();
+    }
+}
 
 void VFXEditorNode::refresh_scene() {
     mark_scene_dirty();
