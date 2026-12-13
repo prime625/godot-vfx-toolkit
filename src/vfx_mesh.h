@@ -72,6 +72,7 @@ private:
     std::vector<vfx::HEVertex*> vertices;
     std::vector<vfx::HEEdge*> edges;
     std::vector<vfx::HEFace*> faces;
+    void _copy_from_instance(const VFXMesh& source, VFXMesh& target) const;
 
 public:
     const std::vector<vfx::HEVertex*>& get_vertices() const { return vertices; }
@@ -107,6 +108,12 @@ public:
     ~VFXMesh();
 
     void clear();
+
+    // Full-fidelity in-memory snapshots for editor undo/redo.
+    // Preserves editable half-edge topology, deleted flags, vertex attributes,
+    // skinning data, UV layers and material references.
+    Ref<VFXMesh> duplicate_mesh() const;
+    void copy_from(const Ref<VFXMesh>& source);
     int add_vertex(const Vector3& pos, const Vector2& uv = Vector2(), const Color& col = Color(1,1,1,1));
     void add_triangle(int v0, int v1, int v2);
     void add_quad(int v0, int v1, int v2, int v3);
