@@ -364,6 +364,7 @@ float VFXEditorNode::_gizmo_screen_distance(const Vector2& screen_pos, int axis)
 // ============================================================================
 void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const Vector3& ray_dir) {
     gizmo_undo_before = _capture_gizmo_undo_state();
+    UtilityFunctions::print("[UNDO-DIAG] C++ gizmo_begin_drag axis=", axis, " snapshot_kind=", gizmo_undo_before.get("kind", String("empty")), " snapshot_empty=", gizmo_undo_before.is_empty());
     gizmo_drag_changed = false;
     gizmo_drag_axis = axis;
     gizmo_drag_start_transform = gizmo_transform;
@@ -879,8 +880,10 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
 }
 
 void VFXEditorNode::gizmo_end_drag() {
+    UtilityFunctions::print("[UNDO-DIAG] C++ gizmo_end_drag changed=", gizmo_drag_changed, " before_empty=", gizmo_undo_before.is_empty());
     if (gizmo_drag_changed && !gizmo_undo_before.is_empty()) {
         Dictionary after = _capture_gizmo_undo_state();
+        UtilityFunctions::print("[UNDO-DIAG] C++ emitting gizmo_transform_committed after_kind=", after.get("kind", String("empty")), " after_empty=", after.is_empty());
         String label = gizmo_undo_before.get("label", String("Transform"));
         emit_signal("gizmo_transform_committed", gizmo_undo_before, after, label);
     }
