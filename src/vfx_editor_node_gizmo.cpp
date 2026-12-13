@@ -363,6 +363,8 @@ float VFXEditorNode::_gizmo_screen_distance(const Vector2& screen_pos, int axis)
 // GIZMO — DRAG BEGIN
 // ============================================================================
 void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const Vector3& ray_dir) {
+    gizmo_undo_before = _capture_gizmo_undo_state();
+    gizmo_drag_changed = false;
     gizmo_drag_axis = axis;
     gizmo_drag_start_transform = gizmo_transform;
     gizmo_is_trackball = false;
@@ -708,6 +710,7 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
         if (auto_update) _update_godot_mesh();
         _build_selection_mesh();
         _update_gizmo_for_selection();
+        gizmo_drag_changed = true;
         return;
     }
 
@@ -817,6 +820,7 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
         gizmo_transform = _get_bone_gizmo_transform(selected_bone);
         if (gizmo_node) gizmo_node->set_global_transform(_get_visual_gizmo_transform());
         _build_skeleton_mesh();
+        gizmo_drag_changed = true;
 
         // Reskin: scene-mode visuals are only rebuilt via _sync_scene_visuals()
         if (scene.is_valid()) {
@@ -869,11 +873,19 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
         // _update_scene_visual_transforms() also refreshes the pivot marker,
         // keeping it synchronized with the visible mesh during every drag.
         mark_scene_dirty();
+        gizmo_drag_changed = true;
         return;
     }
 }
 
 void VFXEditorNode::gizmo_end_drag() {
+    if (gizmo_drag_changed && !gizmo_undo_before.is_empty()) {
+        Dictionary after = _capture_gizmo_undo_state();
+        String label = gizmo_undo_before.get("label", String("Transform"));
+        emit_signal("gizmo_transform_committed", gizmo_undo_before, after, label);
+    }
+    gizmo_undo_before.clear();
+    gizmo_drag_changed = false;
     gizmo_drag_axis = GIZMO_NONE;
     gizmo_is_trackball = false;
     gizmo_rotation_angle = 0.0f;
