@@ -12,6 +12,8 @@ using namespace godot;
 
 void VFXMesh::_bind_methods() {
    ClassDB::bind_method(D_METHOD("clear"), &VFXMesh::clear);
+   ClassDB::bind_method(D_METHOD("duplicate_mesh"), &VFXMesh::duplicate_mesh);
+   ClassDB::bind_method(D_METHOD("copy_from", "source"), &VFXMesh::copy_from);
    ClassDB::bind_method(D_METHOD("add_vertex", "position", "uv", "color"), &VFXMesh::add_vertex, DEFVAL(Vector2()), DEFVAL(Color(1,1,1,1)));
    ClassDB::bind_method(D_METHOD("add_triangle", "v0", "v1", "v2"), &VFXMesh::add_triangle);
    ClassDB::bind_method(D_METHOD("add_quad", "v0", "v1", "v2", "v3"), &VFXMesh::add_quad);
@@ -112,8 +114,117 @@ void VFXMesh::_clear_mesh() {
    uv_layers.clear();
 }
 
+
 void VFXMesh::clear() {
    _clear_mesh();
+}
+
+void VFXMesh::_copy_from_instance(const VFXMesh& src, VFXMesh& target) const {
+   if (&src == &target) return;
+
+   target._clear_mesh();
+
+   std::unordered_map<const vfx::HEVertex*, vfx::HEVertex*> vertex_map;
+   std::unordered_map<const vfx::HEEdge*, vfx::HEEdge*> edge_map;
+   std::unordered_map<const vfx::HEFace*, vfx::HEFace*> face_map;
+   vertex_map.reserve(src.vertices.size());
+   edge_map.reserve(src.edges.size());
+   face_map.reserve(src.faces.size());
+
+   // First allocate vertices/faces/edges without pointer relationships.
+   for (const vfx::HEVertex* source_vertex : src.vertices) {
+       if (!source_vertex) {
+           target.vertices.push_back(nullptr);
+           continue;
+       }
+       vfx::HEVertex* target_vertex = new vfx::HEVertex(*source_vertex);
+       target_vertex->halfedge = nullptr;
+       target.vertices.push_back(target_vertex);
+       vertex_map[source_vertex] = target_vertex;
+   }
+
+   for (const vfx::HEFace* source_face : src.faces) {
+       if (!source_face) {
+           target.faces.push_back(nullptr);
+           continue;
+       }
+       vfx::HEFace* target_face = new vfx::HEFace(*source_face);
+       target_face->halfedge = nullptr;
+       target.faces.push_back(target_face);
+       face_map[source_face] = target_face;
+   }
+
+   for (const vfx::HEEdge* source_edge : src.edges) {
+       if (!source_edge) {
+           target.edges.push_back(nullptr);
+           continue;
+       }
+       vfx::HEEdge* target_edge = new vfx::HEEdge(*source_edge);
+       target_edge->vertex = nullptr;
+       target_edge->twin = nullptr;
+       target_edge->next = nullptr;
+       target_edge->face = nullptr;
+       target.edges.push_back(target_edge);
+       edge_map[source_edge] = target_edge;
+   }
+
+   // Restore all half-edge links using pointer maps.
+   for (size_t i = 0; i < src.vertices.size(); ++i) {
+       const vfx::HEVertex* source_vertex = src.vertices[i];
+       vfx::HEVertex* target_vertex = target.vertices[i];
+       if (!source_vertex || !target_vertex || !source_vertex->halfedge) continue;
+       auto it = edge_map.find(source_vertex->halfedge);
+       if (it != edge_map.end()) target_vertex->halfedge = it->second;
+   }
+
+   for (size_t i = 0; i < src.faces.size(); ++i) {
+       const vfx::HEFace* source_face = src.faces[i];
+       vfx::HEFace* target_face = target.faces[i];
+       if (!source_face || !target_face || !source_face->halfedge) continue;
+       auto it = edge_map.find(source_face->halfedge);
+       if (it != edge_map.end()) target_face->halfedge = it->second;
+   }
+
+   for (size_t i = 0; i < src.edges.size(); ++i) {
+       const vfx::HEEdge* source_edge = src.edges[i];
+       vfx::HEEdge* target_edge = target.edges[i];
+       if (!source_edge || !target_edge) continue;
+
+       auto vertex_it = vertex_map.find(source_edge->vertex);
+       if (vertex_it != vertex_map.end()) target_edge->vertex = vertex_it->second;
+
+       auto twin_it = edge_map.find(source_edge->twin);
+       if (twin_it != edge_map.end()) target_edge->twin = twin_it->second;
+
+       auto next_it = edge_map.find(source_edge->next);
+       if (next_it != edge_map.end()) target_edge->next = next_it->second;
+
+       auto face_it = face_map.find(source_edge->face);
+       if (face_it != face_map.end()) target_edge->face = face_it->second;
+   }
+
+   target.next_vertex_id = src.next_vertex_id;
+   target.next_edge_id = src.next_edge_id;
+   target.next_face_id = src.next_face_id;
+   target.bounds = src.bounds;
+   target.dirty = true;
+   target.remap_dirty = true;
+   target.vert_remap = src.vert_remap;
+   target.face_remap = src.face_remap;
+   target.uv_layers = src.uv_layers;
+   target.material = src.material;
+}
+
+Ref<VFXMesh> VFXMesh::duplicate_mesh() const {
+   Ref<VFXMesh> result;
+   result.instantiate();
+   _copy_from_instance(*this, *result.ptr());
+   return result;
+}
+
+void VFXMesh::copy_from(const Ref<VFXMesh>& source) {
+   if (source.is_null() || source.ptr() == this) return;
+   _copy_from_instance(*source.ptr(), *this);
 }
 
 int VFXMesh::add_vertex(const Vector3& pos, const Vector2& uv, const Color& col) {
