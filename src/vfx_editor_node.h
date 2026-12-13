@@ -183,6 +183,8 @@ private:
     float gizmo_priority = 1.0f;           // 0 = mesh always wins, 1 = gizmo wins when at least as close
     // === GIZMO DRAG STATE ===
     bool gizmo_dragging = false;
+    bool gizmo_drag_changed = false;
+    Dictionary gizmo_undo_before;
     int gizmo_drag_axis = GIZMO_NONE;
     Vector3 gizmo_drag_start_pos;
     Vector3 gizmo_drag_plane_normal;
@@ -215,6 +217,7 @@ private:
     bool animation_visuals_dirty = false;
 
     // === INTERNAL HELPERS ===
+    Dictionary _capture_gizmo_undo_state() const;
     void _ensure_mesh_instance();
     void _ensure_brush_cursor();
     void _ensure_gizmo_node();
@@ -523,6 +526,7 @@ public:
     int on_touch_down(const Vector3& ray_origin, const Vector3& ray_dir, const Vector2& screen_pos);
     void on_touch_up();
     void on_touch_drag(const Vector3& ray_origin, const Vector3& ray_dir);
+    void restore_gizmo_undo_state(const Dictionary& state);
 };
 
 VARIANT_ENUM_CAST(VFXEditorNode::GizmoMode);
