@@ -399,6 +399,8 @@ void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const 
     gizmo_is_trackball = false;
     gizmo_rotation_angle = 0.0f;
     gizmo_drag_initial_vector = Vector3();
+    gizmo_trackball_previous_vector = Vector3();
+    gizmo_trackball_accumulated_rotation = Quaternion(0, 0, 0, 1);
     gizmo_drag_axis_parameter_valid = false;
 
     // Multi-select object drag: remember every selected node's world transform
@@ -562,7 +564,9 @@ void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const 
             if (vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit)) {
                 gizmo_drag_start_point = hit;
                 gizmo_drag_initial_vector = (hit - origin).normalized();
+                gizmo_trackball_previous_vector = gizmo_drag_initial_vector;
             }
+            gizmo_trackball_accumulated_rotation = Quaternion(0, 0, 0, 1);
             gizmo_is_trackball = true;
         }
 
@@ -637,23 +641,54 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
             if (current_vec.length_squared() < 0.0001f) return;
             if (gizmo_drag_initial_vector.length_squared() < 0.0001f) return;
 
-            float dot = gizmo_drag_initial_vector.dot(current_vec);
-            dot = vfx::clampf(dot, -1.0f, 1.0f);
-            float angle = acosf(dot);
-            if (angle < 0.0001f) return;
+            // Accumulate each mouse-step rotation instead of measuring one
+            // shortest-arc rotation from the original point to the current
+            // point. A single start-to-current acos() is limited to 180
+            // degrees, which makes a full trackball loop appear to snap.
+            Vector3 previous_vec = gizmo_trackball_previous_vector;
+            if (previous_vec.length_squared() < 0.0001f) {
+                previous_vec = current_vec;
+                gizmo_trackball_previous_vector = current_vec;
+                return;
+            }
 
-            Vector3 rot_axis = gizmo_drag_initial_vector.cross(current_vec).normalized();
-            if (rot_axis.length_squared() < 0.0001f) return;
+            float dot = vfx::clampf(previous_vec.dot(current_vec), -1.0f, 1.0f);
+            Vector3 cross = previous_vec.cross(current_vec);
+            float cross_length = cross.length();
+            float step_angle = atan2f(cross_length, dot);
 
-            Quaternion rot(rot_axis, angle);
+            if (step_angle > 0.0001f) {
+                Vector3 rot_axis;
+                if (cross_length > 0.00001f) {
+                    rot_axis = cross / cross_length;
+                } else {
+                    // Stable axis for the rare nearly-antipodal sample.
+                    Vector3 fallback = (fabs(previous_vec.x) < 0.8f)
+                            ? Vector3(1, 0, 0) : Vector3(0, 1, 0);
+                    rot_axis = previous_vec.cross(fallback).normalized();
+                }
+
+                Quaternion step_rotation(rot_axis, step_angle);
+                if (is_global_object) {
+                    gizmo_trackball_accumulated_rotation =
+                            (step_rotation * gizmo_trackball_accumulated_rotation).normalized();
+                } else {
+                    gizmo_trackball_accumulated_rotation =
+                            (gizmo_trackball_accumulated_rotation * step_rotation).normalized();
+                }
+                gizmo_rotation_angle += step_angle;
+            }
+
+            gizmo_trackball_previous_vector = current_vec;
+
+            Basis accumulated_basis(gizmo_trackball_accumulated_rotation);
             Basis new_basis;
             if (is_global_object) {
-                new_basis = Basis(rot) * gizmo_drag_start_transform.basis;   // world-space rotation
+                new_basis = accumulated_basis * gizmo_drag_start_transform.basis;
             } else {
-                new_basis = gizmo_drag_start_transform.basis * Basis(rot);   // local-space rotation
+                new_basis = gizmo_drag_start_transform.basis * accumulated_basis;
             }
             gizmo_transform.set_basis(new_basis);
-            gizmo_rotation_angle = angle;
         }
         else {
             // === AXIS / VIEW ROTATION (tangent-space signed angle) ===
