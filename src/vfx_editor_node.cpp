@@ -1914,7 +1914,13 @@ Dictionary VFXEditorNode::_capture_gizmo_undo_state() const {
 
 void VFXEditorNode::restore_gizmo_undo_state(const Dictionary& state) {
     const String kind = state.get("kind", String());
-    UtilityFunctions::print("[UNDO-RESTORE] ENTER kind=", kind);
+    UtilityFunctions::print(
+    "[UNDO-RESTORE] dictionary size=", state.size(),
+    " has_kind=", state.has("kind"),
+    " keys=", state.keys()
+    );
+}
+
 
     if (kind == "mesh") {
         Ref<VFXMesh> snapshot = state.get("mesh", Ref<VFXMesh>());
