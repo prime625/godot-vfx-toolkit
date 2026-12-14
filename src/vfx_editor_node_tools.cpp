@@ -2,7 +2,8 @@
 #include "vfx_gltf_exporter.h"
 #include "vfx_texture_painter.h"
 #include "vfx_primitives.h"
-#include <godot_cpp/variant/utility_functions.hpp>\n#include <algorithm>
+#include <godot_cpp/variant/utility_functions.hpp>
+#include <algorithm>
 
 using namespace godot;
 
