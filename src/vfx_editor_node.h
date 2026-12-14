@@ -200,7 +200,9 @@ private:
     Vector3 gizmo_drag_axis_direction;
     float gizmo_drag_axis_start_parameter = 0.0f;
     bool gizmo_drag_axis_parameter_valid = false;
-    Vector3 gizmo_drag_initial_vector;   // <-- NEW: for rotation drag
+    Vector3 gizmo_drag_initial_vector;   // initial point for rotation drag
+    Vector3 gizmo_trackball_previous_vector; // previous sampled point for continuous trackball rotation
+    Quaternion gizmo_trackball_accumulated_rotation = Quaternion(0, 0, 0, 1);
     bool gizmo_is_trackball = false;     // <-- NEW
     float gizmo_rotation_angle = 0.0f;   // <-- NEW: accumulated angle for display
 
