@@ -53,11 +53,13 @@ private:
     bool _ignore_remaining_drag = false;
 
     bool _cache_dirty = true;
+    bool _uv_bounds_dirty = true;
+    Rect2 _cached_uv_bounds;
+    PackedVector2Array _grid_lines;
+    PackedColorArray _grid_colors;
 
     struct CachedFace {
         PackedVector2Array uv_poly;
-        PackedVector2Array screen_poly;
-        Vector2 center;
         Rect2 bounds;
     };
     Vector<CachedFace> _cached_faces;
