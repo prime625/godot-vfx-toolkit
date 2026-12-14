@@ -45,6 +45,7 @@ private:
     Vector2 _transform_start_uv;
     Vector2 _transform_pivot;
     std::unordered_map<int, Vector2> _transform_starts;
+    Ref<VFXMesh> _transform_before_snapshot;
 
     std::unordered_map<int, Vector2> _touches;
     float _last_pinch_dist = -1.0f;
