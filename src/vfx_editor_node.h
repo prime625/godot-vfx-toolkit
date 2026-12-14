@@ -487,6 +487,9 @@ public:
     Ref<Shader> get_viewport_custom_shader() const;
 
     void clear_selection();
+    void select_all();
+    void deselect_all();
+    void invert_selection();
     int get_selected_face() const;
     int get_selected_edge() const;
     int get_selected_vertex() const;
