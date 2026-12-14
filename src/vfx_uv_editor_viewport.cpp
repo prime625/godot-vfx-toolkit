@@ -71,6 +71,7 @@ void VFXUVEditorViewport::set_mesh(const Ref<VFXMesh>& p_mesh) {
     }
 
     _cache_dirty = true;
+    _uv_bounds_dirty = true;
     queue_redraw();
 }
 
@@ -398,6 +399,7 @@ void VFXUVEditorViewport::_cancel_single_touch_actions() {
 
 void VFXUVEditorViewport::_request_cache_rebuild() {
     _cache_dirty = true;
+    _uv_bounds_dirty = true;
     queue_redraw();
 }
 
@@ -411,35 +413,27 @@ void VFXUVEditorViewport::_rebuild_cache() {
         return;
     }
 
-    int fc = uv_editor->get_mesh()->get_face_count();
-    for (int i = 0; i < fc; i++) {
+    const int fc = uv_editor->get_mesh()->get_face_count();
+    for (int i = 0; i < fc; ++i) {
         PackedVector2Array poly = uv_editor->get_face_uv_polygon(i);
         if (poly.size() < 3) continue;
 
         CachedFace cf;
         cf.uv_poly = poly;
-        cf.screen_poly = PackedVector2Array();
-
         Vector2 bmin(1e30f, 1e30f);
         Vector2 bmax(-1e30f, -1e30f);
-        Vector2 c;
-
-        for (int j = 0; j < poly.size(); j++) {
-            Vector2 sp = uv_to_screen(poly[j]);
-            cf.screen_poly.push_back(sp);
-            c += sp;
-            bmin.x = std::min(bmin.x, sp.x);
-            bmin.y = std::min(bmin.y, sp.y);
-            bmax.x = std::max(bmax.x, sp.x);
-            bmax.y = std::max(bmax.y, sp.y);
+        for (int j = 0; j < poly.size(); ++j) {
+            const Vector2& p = poly[j];
+            bmin.x = std::min(bmin.x, p.x);
+            bmin.y = std::min(bmin.y, p.y);
+            bmax.x = std::max(bmax.x, p.x);
+            bmax.y = std::max(bmax.y, p.y);
         }
-        cf.center = c / (float)poly.size();
-        cf.bounds = Rect2(bmin, bmax - bmin).grow(2.0f);
+        cf.bounds = Rect2(bmin, bmax - bmin).grow(0.0001f);
         _cached_faces.push_back(cf);
     }
     _cache_dirty = false;
 }
-
 
 // ============================================================================
 // DRAW DATA CACHE — rebuilt only when _cache_dirty
@@ -459,7 +453,6 @@ void VFXUVEditorViewport::_rebuild_draw_data() {
 
     if (uv_editor.is_null() || uv_editor->get_mesh().is_null()) return;
 
-    Rect2 screen_rect(Vector2(), get_size());
     PackedInt32Array sel_faces = uv_editor->get_selected_faces();
 
     for (int i = 0; i < sel_faces.size(); i++) {
@@ -469,10 +462,9 @@ void VFXUVEditorViewport::_rebuild_draw_data() {
     // Wireframe
     for (int i = 0; i < _cached_faces.size(); i++) {
         const CachedFace& cf = _cached_faces[i];
-        if (!screen_rect.intersects(cf.bounds)) continue;
 
         bool is_sel = _cached_sel_face_set.count(i) > 0;
-        const PackedVector2Array& sp = cf.screen_poly;
+        const PackedVector2Array& sp = cf.uv_poly;
         int n = sp.size();
         for (int j = 0; j < n; j++) {
             Vector2 a = sp[j];
@@ -493,9 +485,11 @@ void VFXUVEditorViewport::_rebuild_draw_data() {
     if (select_mode == VFXUVEditor::UV_SELECT_FACE) {
         for (int i = 0; i < _cached_faces.size(); i++) {
             const CachedFace& cf = _cached_faces[i];
-            if (!screen_rect.intersects(cf.bounds)) continue;
             bool is_sel = _cached_sel_face_set.count(i) > 0;
-            _cached_face_dots.push_back(cf.center);
+            Vector2 center;
+            for (int j = 0; j < cf.uv_poly.size(); ++j) center += cf.uv_poly[j];
+            center /= (float)cf.uv_poly.size();
+            _cached_face_dots.push_back(center);
             _cached_face_dot_colors.push_back(is_sel ? Color(1.0f, 0.45f, 0.08f) : Color(0.35f, 0.35f, 0.40f));
         }
     }
@@ -506,13 +500,13 @@ void VFXUVEditorViewport::_rebuild_draw_data() {
         for (int i = 0; i < vc; i++) {
             Vector2 uv = uv_editor->get_uv_vert(i);
             if (Math::is_nan(uv.x) || Math::is_nan(uv.y)) continue;
-            Vector2 pos = uv_to_screen(uv);
+            Vector2 pos = uv;
             if (Math::is_nan(pos.x) || Math::is_nan(pos.y)) continue;
 
             if (uv_editor->is_uv_selected(i)) {
                 _cached_vert_dots.push_back(pos);
                 _cached_vert_dot_colors.push_back(Color(1.0f, 0.45f, 0.08f));
-                _batch_arc_outline(_cached_vert_rings, _cached_vert_ring_colors, pos, 5.5f, 8, Color(1, 1, 1));
+                _batch_arc_outline(_cached_vert_rings, _cached_vert_ring_colors, pos, 5.5f / zoom, 8, Color(1, 1, 1));
             } else {
                 _cached_vert_dots.push_back(pos);
                 _cached_vert_dot_colors.push_back(Color(0.18f, 0.18f, 0.22f));
@@ -526,12 +520,12 @@ void VFXUVEditorViewport::_rebuild_draw_data() {
             if (idx < 0 || idx >= uv_count) continue;
             Vector2 uv = uv_editor->get_uv_vert(idx);
             if (Math::is_nan(uv.x) || Math::is_nan(uv.y)) continue;
-            Vector2 pos = uv_to_screen(uv);
+            Vector2 pos = uv;
             if (Math::is_nan(pos.x) || Math::is_nan(pos.y)) continue;
 
             _cached_vert_dots.push_back(pos);
             _cached_vert_dot_colors.push_back(Color(1.0f, 0.45f, 0.08f));
-            _batch_arc_outline(_cached_vert_rings, _cached_vert_ring_colors, pos, 5.5f, 8, Color(1, 1, 1));
+            _batch_arc_outline(_cached_vert_rings, _cached_vert_ring_colors, pos, 5.5f / zoom, 8, Color(1, 1, 1));
         }
     }
 }
@@ -575,49 +569,58 @@ void VFXUVEditorViewport::_draw() {
         _rebuild_draw_data();
     }
 
-    Rect2 screen_rect(Vector2(), get_size());
+    // All cached mesh data stays in UV space. Panning/zooming changes one
+    // CanvasItem transform instead of rebuilding every cached point and edge.
+    const Vector2 draw_origin = get_size() * 0.5f - pan_offset * zoom;
+    draw_set_transform(draw_origin, 0.0f, Vector2(zoom, zoom));
 
     // 1. Face fills
-    for (int i = 0; i < _cached_faces.size(); i++) {
+    const Vector2 view_min = screen_to_uv(Vector2());
+    const Vector2 view_max = screen_to_uv(get_size());
+    Rect2 uv_view(view_min, view_max - view_min);
+    uv_view = uv_view.abs();
+    for (int i = 0; i < _cached_faces.size(); ++i) {
         const CachedFace& cf = _cached_faces[i];
-        if (!screen_rect.intersects(cf.bounds)) continue;
-        bool is_sel = _cached_sel_face_set.count(i) > 0;
-        Color fill = is_sel ? Color(0.22f, 0.17f, 0.12f, 0.90f) : Color(0.16f, 0.14f, 0.12f, 0.85f);
-        draw_colored_polygon(cf.screen_poly, fill);
+        if (!uv_view.intersects(cf.bounds)) continue;
+        const bool is_sel = _cached_sel_face_set.count(i) > 0;
+        const Color fill = is_sel ? Color(0.22f, 0.17f, 0.12f, 0.90f) : Color(0.16f, 0.14f, 0.12f, 0.85f);
+        draw_colored_polygon(cf.uv_poly, fill);
     }
 
     // 2. Wireframe
-    if (_cached_sel_lines.size() > 0)
-        draw_multiline_colors(_cached_sel_lines, _cached_sel_colors, 1.2f);
-    if (_cached_unsel_lines.size() > 0)
-        draw_multiline_colors(_cached_unsel_lines, _cached_unsel_colors, 0.8f);
+    if (!_cached_sel_lines.is_empty())
+        draw_multiline_colors(_cached_sel_lines, _cached_sel_colors, 1.2f / zoom);
+    if (!_cached_unsel_lines.is_empty())
+        draw_multiline_colors(_cached_unsel_lines, _cached_unsel_colors, 0.8f / zoom);
 
     // 3. Face-center dots
     if (select_mode == VFXUVEditor::UV_SELECT_FACE) {
-        for (int i = 0; i < _cached_face_dots.size(); i++) {
-            draw_rect(Rect2(_cached_face_dots[i] - Vector2(2.5f, 2.5f), Vector2(5, 5)), _cached_face_dot_colors[i]);
-        }
+        const float r = 2.5f / zoom;
+        for (int i = 0; i < _cached_face_dots.size(); ++i)
+            draw_rect(Rect2(_cached_face_dots[i] - Vector2(r, r), Vector2(r * 2.0f, r * 2.0f)), _cached_face_dot_colors[i]);
     }
 
-    // 4. Vertices — selected = filled orange circles, unselected = tiny 3x3 rects
+    // 4. UV vertices
+    const float dot_radius = 4.0f / zoom;
     if (select_mode == VFXUVEditor::UV_SELECT_VERTEX) {
-        for (int i = 0; i < _cached_vert_dots.size(); i++) {
-            bool is_selected = _cached_vert_dot_colors[i].r > 0.5f;
-            if (is_selected) {
-                draw_circle(_cached_vert_dots[i], 4.0f, Color(1.0f, 0.45f, 0.08f));
-            } else {
-                draw_rect(Rect2(_cached_vert_dots[i] - Vector2(1.5f, 1.5f), Vector2(3, 3)), _cached_vert_dot_colors[i]);
+        for (int i = 0; i < _cached_vert_dots.size(); ++i) {
+            const bool selected = _cached_vert_dot_colors[i].r > 0.5f;
+            if (selected) draw_circle(_cached_vert_dots[i], dot_radius, Color(1.0f, 0.45f, 0.08f));
+            else {
+                const float r = 1.5f / zoom;
+                draw_rect(Rect2(_cached_vert_dots[i] - Vector2(r, r), Vector2(r * 2.0f, r * 2.0f)), _cached_vert_dot_colors[i]);
             }
         }
-        if (_cached_vert_rings.size() > 0)
-            draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f);
+        if (!_cached_vert_rings.is_empty())
+            draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f / zoom);
     } else {
-        for (int i = 0; i < _cached_vert_dots.size(); i++) {
-            draw_circle(_cached_vert_dots[i], 4.0f, _cached_vert_dot_colors[i]);
-        }
-        if (_cached_vert_rings.size() > 0)
-            draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f);
+        for (int i = 0; i < _cached_vert_dots.size(); ++i)
+            draw_circle(_cached_vert_dots[i], dot_radius, _cached_vert_dot_colors[i]);
+        if (!_cached_vert_rings.is_empty())
+            draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f / zoom);
     }
+
+    draw_set_transform(Vector2(), 0.0f, Vector2(1.0f, 1.0f));
 
     // 5. Selection box / gizmo
     if (_is_selecting) {
@@ -642,7 +645,11 @@ void VFXUVEditorViewport::_draw_uv_grid() {
     // ------------------------------------------------------------------
     Rect2 island_bounds;
     if (uv_editor.is_valid() && uv_editor->get_mesh().is_valid()) {
-        island_bounds = uv_editor->get_total_bounds();
+        if (_uv_bounds_dirty) {
+            _cached_uv_bounds = uv_editor->get_total_bounds();
+            _uv_bounds_dirty = false;
+        }
+        island_bounds = _cached_uv_bounds;
     }
 
     // If nothing is loaded, just fill the viewport with the dark background
@@ -673,13 +680,13 @@ void VFXUVEditorViewport::_draw_uv_grid() {
     draw_rect(island_screen_rect, Color(0.10f, 0.10f, 0.10f));
 
     // Batch ALL grid lines into a single draw_multiline_colors call
-    PackedVector2Array grid_lines;
-    PackedColorArray grid_colors;
+    _grid_lines.clear();
+    _grid_colors.clear();
 
     auto add_seg = [&](const Vector2& a, const Vector2& b, const Color& c) {
-        grid_lines.push_back(a);
-        grid_lines.push_back(b);
-        grid_colors.push_back(c);
+        _grid_lines.push_back(a);
+        _grid_lines.push_back(b);
+        _grid_colors.push_back(c);
     };
 
     // Helper: clip a vertical or horizontal line to the island screen rect
@@ -753,8 +760,8 @@ void VFXUVEditorViewport::_draw_uv_grid() {
     add_seg(b1, Vector2(b0.x, b1.y), Color(0.35f, 0.35f, 0.40f));
     add_seg(Vector2(b0.x, b1.y), b0, Color(0.35f, 0.35f, 0.40f));
 
-    if (grid_lines.size() > 0)
-        draw_multiline_colors(grid_lines, grid_colors, 1.0f);
+    if (!_grid_lines.is_empty())
+        draw_multiline_colors(_grid_lines, _grid_colors, 1.0f);
 }
 
 // ============================================================================
