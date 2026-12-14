@@ -107,21 +107,21 @@ Vector3 AnimationCurve::sample_vector(float time) const {
 
     if (k0.interp == VFXAnimator::INTERP_STEP) return k0.vec_value;
     if (k0.interp == VFXAnimator::INTERP_BEZIER) {
-        float x1 = k0.time + (fabsf(k0.out_time_tangent) > 0.000001f ? k0.out_time_tangent : (k1.time-k0.time)/3.0f);
-        float x2 = k1.time + (fabsf(k1.in_time_tangent) > 0.000001f ? k1.in_time_tangent : -(k1.time-k0.time)/3.0f);
-        x1 = CLAMP(x1, k0.time, k1.time);
-        x2 = CLAMP(x2, x1, k1.time);
-        t = _bezier_parameter_for_time(time, k0.time, x1, x2, k1.time);
-        float t2 = t * t;
-        float t3 = t2 * t;
-        float omt = 1.0f - t;
-        float omt2 = omt * omt;
-        float omt3 = omt2 * omt;
-        Vector3 p0 = k0.vec_value;
-        Vector3 p1 = k0.vec_value + k0.vec_out_tangent;
-        Vector3 p2 = k1.vec_value + k1.vec_in_tangent;
-        Vector3 p3 = k1.vec_value;
-        return omt3 * p0 + 3.0f * omt2 * t * p1 + 3.0f * omt * t2 * p2 + t3 * p3;
+        Vector3 result;
+        const float duration = k1.time - k0.time;
+        for (int axis = 0; axis < 3; ++axis) {
+            float out_time = k0.vec_out_time_tangent[axis];
+            float in_time = k1.vec_in_time_tangent[axis];
+            if (fabsf(out_time) <= 0.000001f) out_time = fabsf(k0.out_time_tangent) > 0.000001f ? k0.out_time_tangent : duration / 3.0f;
+            if (fabsf(in_time) <= 0.000001f) in_time = fabsf(k1.in_time_tangent) > 0.000001f ? k1.in_time_tangent : -duration / 3.0f;
+            float x1 = CLAMP(k0.time + out_time, k0.time, k1.time);
+            float x2 = CLAMP(k1.time + in_time, x1, k1.time);
+            const float u = _bezier_parameter_for_time(time, k0.time, x1, x2, k1.time);
+            const float u2 = u * u, u3 = u2 * u, om = 1.0f - u;
+            const float value = om*om*om*k0.vec_value[axis] + 3.0f*om*om*u*(k0.vec_value[axis] + k0.vec_out_tangent[axis]) + 3.0f*om*u2*(k1.vec_value[axis] + k1.vec_in_tangent[axis]) + u3*k1.vec_value[axis];
+            result[axis] = value;
+        }
+        return result;
     }
     return k0.vec_value.lerp(k1.vec_value, t);
 }
@@ -307,6 +307,9 @@ void VFXAnimator::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_keyframe_scalar_tangents", "clip_idx", "curve_idx", "key_idx", "in_tan", "out_tan"), &VFXAnimator::set_keyframe_scalar_tangents);
     ClassDB::bind_method(D_METHOD("set_keyframe_time_tangents", "clip_idx", "curve_idx", "key_idx", "in_time", "out_time"), &VFXAnimator::set_keyframe_time_tangents);
     ClassDB::bind_method(D_METHOD("get_keyframe_time_tangents", "clip_idx", "curve_idx", "key_idx"), &VFXAnimator::get_keyframe_time_tangents);
+    ClassDB::bind_method(D_METHOD("set_keyframe_vector_time_tangents", "clip_idx", "curve_idx", "key_idx", "in_time", "out_time"), &VFXAnimator::set_keyframe_vector_time_tangents);
+    ClassDB::bind_method(D_METHOD("get_keyframe_vector_in_time_tangent", "clip_idx", "curve_idx", "key_idx"), &VFXAnimator::get_keyframe_vector_in_time_tangent);
+    ClassDB::bind_method(D_METHOD("get_keyframe_vector_out_time_tangent", "clip_idx", "curve_idx", "key_idx"), &VFXAnimator::get_keyframe_vector_out_time_tangent);
     ClassDB::bind_method(D_METHOD("set_keyframe_vector_tangents", "clip_idx", "curve_idx", "key_idx", "in_tan", "out_tan"), &VFXAnimator::set_keyframe_vector_tangents);
     ClassDB::bind_method(D_METHOD("get_keyframe_scalar_tangents", "clip_idx", "curve_idx", "key_idx"), &VFXAnimator::get_keyframe_scalar_tangents);
     ClassDB::bind_method(D_METHOD("get_keyframe_vector_in_tangent", "clip_idx", "curve_idx", "key_idx"), &VFXAnimator::get_keyframe_vector_in_tangent);
@@ -789,6 +792,36 @@ Vector2 VFXAnimator::get_keyframe_time_tangents(int clip_idx, int curve_idx, int
     return Vector2(in_time, out_time);
 }
 
+void VFXAnimator::set_keyframe_vector_time_tangents(int clip_idx, int curve_idx, int key_idx, const Vector3& in_time, const Vector3& out_time) {
+    if (clip_idx < 0 || clip_idx >= (int)clips.size() || curve_idx < 0 || curve_idx >= (int)clips[clip_idx].curves.size()) return;
+    auto& keys = clips[clip_idx].curves[curve_idx].keys;
+    if (key_idx < 0 || key_idx >= (int)keys.size()) return;
+    keys[key_idx].vec_in_time_tangent = in_time;
+    keys[key_idx].vec_out_time_tangent = out_time;
+}
+
+Vector3 VFXAnimator::get_keyframe_vector_in_time_tangent(int clip_idx, int curve_idx, int key_idx) const {
+    if (clip_idx < 0 || clip_idx >= (int)clips.size() || curve_idx < 0 || curve_idx >= (int)clips[clip_idx].curves.size()) return Vector3();
+    const auto& keys = clips[clip_idx].curves[curve_idx].keys;
+    if (key_idx < 0 || key_idx >= (int)keys.size()) return Vector3();
+    Vector3 value = keys[key_idx].vec_in_time_tangent;
+    const float fallback = fabsf(keys[key_idx].in_time_tangent) > 0.000001f ? keys[key_idx].in_time_tangent
+        : (key_idx > 0 ? -(keys[key_idx].time - keys[key_idx - 1].time) / 3.0f : 0.0f);
+    for (int axis = 0; axis < 3; ++axis) if (fabsf(value[axis]) <= 0.000001f) value[axis] = fallback;
+    return value;
+}
+
+Vector3 VFXAnimator::get_keyframe_vector_out_time_tangent(int clip_idx, int curve_idx, int key_idx) const {
+    if (clip_idx < 0 || clip_idx >= (int)clips.size() || curve_idx < 0 || curve_idx >= (int)clips[clip_idx].curves.size()) return Vector3();
+    const auto& keys = clips[clip_idx].curves[curve_idx].keys;
+    if (key_idx < 0 || key_idx >= (int)keys.size()) return Vector3();
+    Vector3 value = keys[key_idx].vec_out_time_tangent;
+    const float fallback = fabsf(keys[key_idx].out_time_tangent) > 0.000001f ? keys[key_idx].out_time_tangent
+        : (key_idx + 1 < (int)keys.size() ? (keys[key_idx + 1].time - keys[key_idx].time) / 3.0f : 0.0f);
+    for (int axis = 0; axis < 3; ++axis) if (fabsf(value[axis]) <= 0.000001f) value[axis] = fallback;
+    return value;
+}
+
 Vector2 VFXAnimator::get_keyframe_scalar_tangents(int clip_idx, int curve_idx, int key_idx) const {
     if (clip_idx < 0 || clip_idx >= (int)clips.size()) return Vector2();
     if (curve_idx < 0 || curve_idx >= (int)clips[clip_idx].curves.size()) return Vector2();
@@ -1171,9 +1204,9 @@ PackedByteArray VFXAnimator::serialize_clip(int idx) const {
 
     const AnimationClip& clip = clips[idx];
 
-    // Magic "VFXA" + version 4 (preserve source quaternions for LINEAR rotation)
+    // Magic "VFXA" + version 6 (per-component vector time handles)
     data.append('V'); data.append('F'); data.append('X'); data.append('A');
-    data.append(5);
+    data.append(6);
 
     auto append_u16 = [&](uint16_t v) {
         data.append(v & 0xFF);
@@ -1245,6 +1278,8 @@ PackedByteArray VFXAnimator::serialize_clip(int idx) const {
             append_f32(key.vec_out_tangent.x);
             append_f32(key.vec_out_tangent.y);
             append_f32(key.vec_out_tangent.z);
+            append_f32(key.vec_in_time_tangent.x); append_f32(key.vec_in_time_tangent.y); append_f32(key.vec_in_time_tangent.z);
+            append_f32(key.vec_out_time_tangent.x); append_f32(key.vec_out_time_tangent.y); append_f32(key.vec_out_time_tangent.z);
             data.append((uint8_t)key.interp);
             data.append((uint8_t)key.tangent_mode);
             data.append(key.has_quaternion ? 1 : 0);
@@ -1264,7 +1299,7 @@ void VFXAnimator::deserialize_clip(const PackedByteArray& data) {
     if (data.size() < 5) return;
     if (data[0] != 'V' || data[1] != 'F' || data[2] != 'X' || data[3] != 'A') return;
     uint8_t version = data[4];
-    if (version < 1 || version > 5) return;
+    if (version < 1 || version > 6) return;
 
     int p = 5;
     auto read_u16 = [&]() -> uint16_t {
@@ -1356,6 +1391,13 @@ void VFXAnimator::deserialize_clip(const PackedByteArray& data) {
             key.vec_out_tangent.x = read_f32();
             key.vec_out_tangent.y = read_f32();
             key.vec_out_tangent.z = read_f32();
+            if (version >= 6) {
+                key.vec_in_time_tangent.x = read_f32(); key.vec_in_time_tangent.y = read_f32(); key.vec_in_time_tangent.z = read_f32();
+                key.vec_out_time_tangent.x = read_f32(); key.vec_out_time_tangent.y = read_f32(); key.vec_out_time_tangent.z = read_f32();
+            } else {
+                key.vec_in_time_tangent = Vector3(key.in_time_tangent, key.in_time_tangent, key.in_time_tangent);
+                key.vec_out_time_tangent = Vector3(key.out_time_tangent, key.out_time_tangent, key.out_time_tangent);
+            }
             if (p >= data.size()) return;
             key.interp = data[p++];
             if (p >= data.size()) return;
