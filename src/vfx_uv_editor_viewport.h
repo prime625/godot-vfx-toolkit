@@ -58,6 +58,15 @@ private:
     PackedVector2Array _grid_lines;
     PackedColorArray _grid_colors;
 
+    // Triangle batches: one canvas draw command for all face fills and one
+    // for all vertex/face markers, regardless of mesh complexity.
+    PackedVector2Array _batch_fill_points;
+    PackedColorArray _batch_fill_colors;
+    PackedInt32Array _batch_fill_indices;
+    PackedVector2Array _batch_mark_points;
+    PackedColorArray _batch_mark_colors;
+    PackedInt32Array _batch_mark_indices;
+
     struct CachedFace {
         PackedVector2Array uv_poly;
         Rect2 bounds;
