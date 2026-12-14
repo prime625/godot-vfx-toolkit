@@ -11,6 +11,34 @@
 
 using namespace godot;
 
+
+// Returns the signed coordinate of the closest point between a camera ray and
+// an infinite gizmo axis. Unlike a ray/plane intersection this remains stable
+// for most camera angles and does not depend on an arbitrarily chosen plane.
+static bool gizmo_ray_axis_parameter(const Vector3 &ray_origin, const Vector3 &ray_direction,
+        const Vector3 &axis_origin, const Vector3 &axis_direction, float &out_parameter) {
+    Vector3 d = ray_direction.normalized();
+    Vector3 a = axis_direction.normalized();
+    if (d.length_squared() < 0.000001f || a.length_squared() < 0.000001f) return false;
+    Vector3 w = ray_origin - axis_origin;
+    float da = d.dot(a);
+    float denominator = 1.0f - da * da;
+    // At near-parallel angles the axis projects to almost a point on screen;
+    // there is no reliable unique closest-point solution.
+    if (denominator < 0.0004f) return false;
+    out_parameter = (a.dot(w) + da * d.dot(w)) / denominator;
+    return std::isfinite(out_parameter);
+}
+
+static Vector3 gizmo_drag_axis_vector(const Transform3D &transform, int axis, bool global_object) {
+    if (global_object) {
+        if (axis == GIZMO_X) return Vector3(1, 0, 0);
+        if (axis == GIZMO_Y) return Vector3(0, 1, 0);
+        return Vector3(0, 0, 1);
+    }
+    return transform.basis.get_column(axis).normalized();
+}
+
 // ============================================================================
 // INLINE HELPERS — cone for arrowheads
 // ============================================================================
@@ -371,6 +399,7 @@ void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const 
     gizmo_is_trackball = false;
     gizmo_rotation_angle = 0.0f;
     gizmo_drag_initial_vector = Vector3();
+    gizmo_drag_axis_parameter_valid = false;
 
     // Multi-select object drag: remember every selected node's world transform
     // so gizmo_drag() can reapply one shared delta to all of them.
@@ -477,28 +506,29 @@ void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const 
     Vector3 origin = gizmo_transform.get_origin();
 
     if (gizmo_mode == GIZMO_TRANSLATE) {
-        Vector3 normal;
         if (axis <= GIZMO_Z) {
-            Vector3 cam_dir = ray_dir.normalized();
-            Vector3 axis_vec = gizmo_transform.basis.get_column(axis).normalized();
-            if (fabs(axis_vec.dot(cam_dir)) < 0.3f) {
-                normal = cam_dir;
-            } else {
-                Vector3 alt = (fabs(axis_vec.dot(Vector3(0, 1, 0))) < 0.9f) ? Vector3(0, 1, 0) : Vector3(1, 0, 0);
-                normal = axis_vec.cross(alt).normalized();
-                if (fabs(normal.dot(cam_dir)) < 0.1f) normal = cam_dir;
+            const bool global_object = (edit_mode == MODE_OBJECT && !gizmo_local);
+            gizmo_drag_axis_direction = gizmo_drag_axis_vector(gizmo_drag_start_transform, axis, global_object);
+            gizmo_drag_axis_parameter_valid = gizmo_ray_axis_parameter(ray_origin, ray_dir, origin,
+                    gizmo_drag_axis_direction, gizmo_drag_axis_start_parameter);
+            // Keep a fallback plane for the singular, almost-camera-aligned case.
+            Vector3 normal = ray_dir.normalized();
+            if (gizmo_drag_axis_parameter_valid) {
+                normal = gizmo_drag_axis_direction.cross(ray_dir).cross(gizmo_drag_axis_direction).normalized();
+                if (normal.length_squared() < 0.0001f) normal = ray_dir.normalized();
             }
-        } else if (axis == GIZMO_XY) {
-            normal = gizmo_transform.basis.xform(Vector3(0, 0, 1)).normalized();
-        } else if (axis == GIZMO_XZ) {
-            normal = gizmo_transform.basis.xform(Vector3(0, 1, 0)).normalized();
+            gizmo_drag_plane = Plane(normal, origin);
+            Vector3 hit;
+            if (vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit)) gizmo_drag_start_point = hit;
         } else {
-            normal = gizmo_transform.basis.xform(Vector3(1, 0, 0)).normalized();
+            Vector3 normal;
+            if (axis == GIZMO_XY) normal = gizmo_transform.basis.xform(Vector3(0, 0, 1)).normalized();
+            else if (axis == GIZMO_XZ) normal = gizmo_transform.basis.xform(Vector3(0, 1, 0)).normalized();
+            else normal = gizmo_transform.basis.xform(Vector3(1, 0, 0)).normalized();
+            gizmo_drag_plane = Plane(normal, origin);
+            Vector3 hit;
+            if (vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit)) gizmo_drag_start_point = hit;
         }
-        gizmo_drag_plane = Plane(normal, origin);
-        Vector3 hit;
-        if (vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit))
-            gizmo_drag_start_point = hit;
     }
     else if (gizmo_mode == GIZMO_ROTATE) {
         gizmo_drag_plane = Plane(Vector3(), 0.0f); // unused for rotation, we use screen-space
@@ -539,19 +569,18 @@ void VFXEditorNode::gizmo_begin_drag(int axis, const Vector3& ray_origin, const 
         gizmo_drag_start_rotation = gizmo_transform.basis.get_rotation_quaternion();
     }
     else if (gizmo_mode == GIZMO_SCALE) {
-        Vector3 cam_dir = ray_dir.normalized();
-        Vector3 normal = cam_dir;
-        gizmo_drag_plane = Plane(normal, origin);
-        Vector3 hit;
-        if (vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit)) {
-            gizmo_drag_start_point = hit;
-            gizmo_drag_start_scale = gizmo_transform.basis.get_scale();
-            if (axis <= GIZMO_Z) {
-                Vector3 world_axis = gizmo_transform.basis.get_column(axis).normalized();
-                gizmo_drag_start_point = Vector3(fabs((hit - origin).dot(world_axis)), 0, 0);
-            } else {
+        gizmo_drag_start_scale = gizmo_transform.basis.get_scale();
+        if (axis <= GIZMO_Z) {
+            const bool global_object = (edit_mode == MODE_OBJECT && !gizmo_local);
+            gizmo_drag_axis_direction = gizmo_drag_axis_vector(gizmo_drag_start_transform, axis, global_object);
+            gizmo_drag_axis_parameter_valid = gizmo_ray_axis_parameter(ray_origin, ray_dir, origin,
+                    gizmo_drag_axis_direction, gizmo_drag_axis_start_parameter);
+            gizmo_drag_start_point = Vector3(fabs(gizmo_drag_axis_start_parameter), 0, 0);
+        } else {
+            gizmo_drag_plane = Plane(ray_dir.normalized(), origin);
+            Vector3 hit;
+            if (vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit))
                 gizmo_drag_start_point = Vector3((hit - origin).length(), 0, 0);
-            }
         }
     }
 }
@@ -566,20 +595,28 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
     Vector3 origin = gizmo_transform.get_origin();
     bool is_global_object = (edit_mode == MODE_OBJECT && !gizmo_local);
 
-    // Only use drag plane for translate/scale. Rotation computes its own hits.
-    if (gizmo_mode != GIZMO_ROTATE) {
+    // Axis drags use the closest ray/axis parameter; plane handles remain for
+    // plane handles and uniform scale. Rotation computes its own intersections.
+    const bool axis_handle = gizmo_drag_axis <= GIZMO_Z;
+    if (gizmo_mode != GIZMO_ROTATE && !(axis_handle && gizmo_drag_axis_parameter_valid)) {
         if (!vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit)) return;
     }
 
     if (gizmo_mode == GIZMO_TRANSLATE) {
-        Vector3 delta = hit - gizmo_drag_start_point;
         Transform3D t = gizmo_drag_start_transform;
         if (gizmo_drag_axis <= GIZMO_Z) {
-            Vector3 axis = is_global_object
-                ? Vector3(gizmo_drag_axis == 0 ? 1.0f : 0.0f, gizmo_drag_axis == 1 ? 1.0f : 0.0f, gizmo_drag_axis == 2 ? 1.0f : 0.0f)
-                : t.basis.get_column(gizmo_drag_axis).normalized();
-            float proj = delta.dot(axis);
-            t.set_origin(t.get_origin() + axis * proj);
+            Vector3 axis = gizmo_drag_axis_direction;
+            float current_parameter = 0.0f;
+            if (gizmo_drag_axis_parameter_valid) {
+                if (!gizmo_ray_axis_parameter(ray_origin, ray_dir, gizmo_drag_start_transform.origin,
+                        axis, current_parameter)) return;
+                float proj = current_parameter - gizmo_drag_axis_start_parameter;
+                t.set_origin(t.get_origin() + axis * proj);
+            } else {
+                Vector3 delta = hit - gizmo_drag_start_point;
+                float proj = delta.dot(axis);
+                t.set_origin(t.get_origin() + axis * proj);
+            }
         } else if (gizmo_drag_axis == GIZMO_XY || gizmo_drag_axis == GIZMO_XZ || gizmo_drag_axis == GIZMO_YZ) {
             t.set_origin(t.get_origin() + delta);
         }
@@ -664,10 +701,16 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
         Vector3 scale = gizmo_drag_start_scale;
         if (gizmo_drag_axis <= GIZMO_Z) {
             // Use SAME axis logic as gizmo_begin_drag: world axes for global, local columns for local
-            Vector3 world_axis = is_global_object
-                ? Vector3(gizmo_drag_axis == 0 ? 1.0f : 0.0f, gizmo_drag_axis == 1 ? 1.0f : 0.0f, gizmo_drag_axis == 2 ? 1.0f : 0.0f)
-                : gizmo_drag_start_transform.basis.get_column(gizmo_drag_axis).normalized();
-            float current_proj = fabs((hit - origin).dot(world_axis));
+            Vector3 world_axis = gizmo_drag_axis_direction;
+            float current_parameter = 0.0f;
+            float current_proj = 0.0f;
+            if (gizmo_drag_axis_parameter_valid) {
+                if (!gizmo_ray_axis_parameter(ray_origin, ray_dir, gizmo_drag_start_transform.origin,
+                        world_axis, current_parameter)) return;
+                current_proj = fabs(current_parameter);
+            } else {
+                current_proj = fabs((hit - origin).dot(world_axis));
+            }
             float start_proj = gizmo_drag_start_point.x;
 
             if (fabs(start_proj) > 0.0001f) {
