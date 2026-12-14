@@ -170,6 +170,9 @@ void VFXEditorNode::_bind_methods() {
     ClassDB::bind_integer_constant(get_class_static(), "", "VIEWPORT_SHADING_TEXTURED", VIEWPORT_SHADING_TEXTURED);
     ClassDB::bind_integer_constant(get_class_static(), "", "VIEWPORT_SHADING_CUSTOM_GDSHADER", VIEWPORT_SHADING_CUSTOM_GDSHADER);
     ClassDB::bind_method(D_METHOD("clear_selection"), &VFXEditorNode::clear_selection);
+    ClassDB::bind_method(D_METHOD("select_all"), &VFXEditorNode::select_all);
+    ClassDB::bind_method(D_METHOD("deselect_all"), &VFXEditorNode::deselect_all);
+    ClassDB::bind_method(D_METHOD("invert_selection"), &VFXEditorNode::invert_selection);
     ClassDB::bind_method(D_METHOD("get_selected_face"), &VFXEditorNode::get_selected_face);
     ClassDB::bind_method(D_METHOD("get_selected_edge"), &VFXEditorNode::get_selected_edge);
     ClassDB::bind_method(D_METHOD("get_selected_vertex"), &VFXEditorNode::get_selected_vertex);
@@ -791,6 +794,100 @@ void VFXEditorNode::set_viewport_custom_shader(const Ref<Shader>& shader) {
 
 Ref<Shader> VFXEditorNode::get_viewport_custom_shader() const {
     return viewport_custom_shader;
+}
+
+void VFXEditorNode::deselect_all() {
+    clear_selection();
+    _update_gizmo_visibility();
+}
+
+void VFXEditorNode::select_all() {
+    if (edit_mode == MODE_OBJECT) {
+        if (scene.is_valid()) {
+            Array nodes = scene->get_all_mesh_nodes();
+            set_scene_nodes_selected(nodes);
+        }
+        return;
+    }
+
+    if (!mesh.is_valid()) return;
+    selected_faces.clear();
+    selected_edges.clear();
+    selected_vertices.clear();
+    selected_face = selected_edge = selected_vertex = -1;
+    selected_bone = -1;
+
+    if (edit_mode == MODE_VERTEX) {
+        for (auto *v : mesh->get_vertices()) {
+            if (v && !v->deleted) {
+                selected_vertices.insert((int)v->id);
+                selected_vertex = (int)v->id;
+            }
+        }
+    } else if (edit_mode == MODE_EDGE) {
+        for (auto *e : mesh->get_edges()) {
+            if (e && !e->deleted) {
+                selected_edges.insert((int)e->id);
+                selected_edge = (int)e->id;
+            }
+        }
+    } else if (edit_mode == MODE_FACE) {
+        for (auto *f : mesh->get_faces()) {
+            if (f && !f->deleted) {
+                selected_faces.insert((int)f->id);
+                selected_face = (int)f->id;
+            }
+        }
+    }
+    last_loop_type = 0;
+    _update_gizmo_for_selection();
+    if (selection_visual) _build_selection_mesh();
+    _update_gizmo_visibility();
+}
+
+void VFXEditorNode::invert_selection() {
+    if (edit_mode == MODE_OBJECT) {
+        if (!scene.is_valid()) return;
+        Array all_nodes = scene->get_all_mesh_nodes();
+        Array inverted;
+        for (int i = 0; i < all_nodes.size(); ++i) {
+            Ref<VFXSceneNode> node = all_nodes[i];
+            if (node.is_valid() && !is_scene_node_selected(node)) inverted.append(node);
+        }
+        set_scene_nodes_selected(inverted);
+        return;
+    }
+
+    if (!mesh.is_valid()) return;
+    if (edit_mode == MODE_VERTEX) {
+        std::unordered_set<int> next;
+        for (auto *v : mesh->get_vertices()) if (v && !v->deleted) {
+            int id = (int)v->id;
+            if (selected_vertices.find(id) == selected_vertices.end()) next.insert(id);
+        }
+        selected_vertices.swap(next);
+        selected_vertex = selected_vertices.empty() ? -1 : *selected_vertices.begin();
+    } else if (edit_mode == MODE_EDGE) {
+        std::unordered_set<int> next;
+        for (auto *e : mesh->get_edges()) if (e && !e->deleted) {
+            int id = (int)e->id;
+            if (selected_edges.find(id) == selected_edges.end()) next.insert(id);
+        }
+        selected_edges.swap(next);
+        selected_edge = selected_edges.empty() ? -1 : *selected_edges.begin();
+    } else if (edit_mode == MODE_FACE) {
+        std::unordered_set<int> next;
+        for (auto *f : mesh->get_faces()) if (f && !f->deleted) {
+            int id = (int)f->id;
+            if (selected_faces.find(id) == selected_faces.end()) next.insert(id);
+        }
+        selected_faces.swap(next);
+        selected_face = selected_faces.empty() ? -1 : *selected_faces.begin();
+    }
+    last_loop_type = 0;
+    _update_gizmo_for_selection();
+    if (selection_visual) _build_selection_mesh();
+    _update_gizmo_visibility();
 }
 
 void VFXEditorNode::clear_selection() {
