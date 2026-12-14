@@ -32,8 +32,8 @@ static bool gizmo_ray_axis_parameter(const Vector3 &ray_origin, const Vector3 &r
 
 static Vector3 gizmo_drag_axis_vector(const Transform3D &transform, int axis, bool global_object) {
     if (global_object) {
-        if (axis == GIZMO_X) return Vector3(1, 0, 0);
-        if (axis == GIZMO_Y) return Vector3(0, 1, 0);
+        if (axis == VFXEditorNode::GIZMO_X) return Vector3(1, 0, 0);
+        if (axis == VFXEditorNode::GIZMO_Y) return Vector3(0, 1, 0);
         return Vector3(0, 0, 1);
     }
     return transform.basis.get_column(axis).normalized();
@@ -605,6 +605,10 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
     if (gizmo_mode != GIZMO_ROTATE && !(axis_handle && gizmo_drag_axis_parameter_valid)) {
         if (!vfx_editor::ray_vs_plane(ray_origin, ray_dir, gizmo_drag_plane, hit)) return;
     }
+    // Shared displacement for plane handles and the axis fallback path.
+    // Rotation and closest-ray/axis paths do not consume this value.
+    Vector3 delta;
+    if (gizmo_mode != GIZMO_ROTATE) delta = hit - gizmo_drag_start_point;
 
     if (gizmo_mode == GIZMO_TRANSLATE) {
         Transform3D t = gizmo_drag_start_transform;
@@ -617,7 +621,6 @@ void VFXEditorNode::gizmo_drag(const Vector3& ray_origin, const Vector3& ray_dir
                 float proj = current_parameter - gizmo_drag_axis_start_parameter;
                 t.set_origin(t.get_origin() + axis * proj);
             } else {
-                Vector3 delta = hit - gizmo_drag_start_point;
                 float proj = delta.dot(axis);
                 t.set_origin(t.get_origin() + axis * proj);
             }
