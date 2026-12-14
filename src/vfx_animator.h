@@ -29,6 +29,9 @@ struct Keyframe {
     float out_time_tangent = 0.0f;
     Vector3 vec_in_tangent;
     Vector3 vec_out_tangent;
+    // Per-component horizontal Bézier offsets for vector curves (seconds).
+    Vector3 vec_in_time_tangent;
+    Vector3 vec_out_time_tangent;
     int interp = 0;
     int tangent_mode = 0; // 0=free, 1=aligned, 2=mirrored, 3=auto
 };
@@ -157,6 +160,9 @@ public:
     void set_keyframe_scalar_tangents(int clip_idx, int curve_idx, int key_idx, float in_tan, float out_tan);
     void set_keyframe_time_tangents(int clip_idx, int curve_idx, int key_idx, float in_time, float out_time);
     Vector2 get_keyframe_time_tangents(int clip_idx, int curve_idx, int key_idx) const;
+    void set_keyframe_vector_time_tangents(int clip_idx, int curve_idx, int key_idx, const Vector3& in_time, const Vector3& out_time);
+    Vector3 get_keyframe_vector_in_time_tangent(int clip_idx, int curve_idx, int key_idx) const;
+    Vector3 get_keyframe_vector_out_time_tangent(int clip_idx, int curve_idx, int key_idx) const;
     void set_keyframe_vector_tangents(int clip_idx, int curve_idx, int key_idx, const Vector3& in_tan, const Vector3& out_tan);
     Vector2 get_keyframe_scalar_tangents(int clip_idx, int curve_idx, int key_idx) const;              // [NEW] (in, out)
     Vector3 get_keyframe_vector_in_tangent(int clip_idx, int curve_idx, int key_idx) const;           // [NEW]
