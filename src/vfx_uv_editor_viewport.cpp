@@ -1,4 +1,5 @@
 #include "vfx_uv_editor_viewport.h"
+#include <godot_cpp/classes/rendering_server.hpp>
 #include "vfx_math.h"
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
@@ -574,51 +575,113 @@ void VFXUVEditorViewport::_draw() {
     const Vector2 draw_origin = get_size() * 0.5f - pan_offset * zoom;
     draw_set_transform(draw_origin, 0.0f, Vector2(zoom, zoom));
 
-    // 1. Face fills
+    // Batch all face fills into ONE triangle-array command. Per-face
+    // draw_colored_polygon() calls scale draw calls with polygon count.
+    _batch_fill_points.clear();
+    _batch_fill_colors.clear();
+    _batch_fill_indices.clear();
+    auto append_fan = [](const PackedVector2Array &poly, const Color &color,
+                         PackedVector2Array &points, PackedColorArray &colors,
+                         PackedInt32Array &indices) {
+        const int n = poly.size();
+        if (n < 3) return;
+        const int base = points.size();
+        for (int i = 0; i < n; ++i) {
+            points.push_back(poly[i]);
+            colors.push_back(color);
+        }
+        for (int i = 0; i < n - 2; ++i) {
+            indices.push_back(base);
+            indices.push_back(base + i + 1);
+            indices.push_back(base + i + 2);
+        }
+    };
+
     const Vector2 view_min = screen_to_uv(Vector2());
     const Vector2 view_max = screen_to_uv(get_size());
     Rect2 uv_view(view_min, view_max - view_min);
     uv_view = uv_view.abs();
     for (int i = 0; i < _cached_faces.size(); ++i) {
-        const CachedFace& cf = _cached_faces[i];
+        const CachedFace &cf = _cached_faces[i];
         if (!uv_view.intersects(cf.bounds)) continue;
-        const bool is_sel = _cached_sel_face_set.count(i) > 0;
-        const Color fill = is_sel ? Color(0.22f, 0.17f, 0.12f, 0.90f) : Color(0.16f, 0.14f, 0.12f, 0.85f);
-        draw_colored_polygon(cf.uv_poly, fill);
+        const bool selected = _cached_sel_face_set.count(i) > 0;
+        const Color fill = selected ? Color(0.22f, 0.17f, 0.12f, 0.90f)
+                                    : Color(0.16f, 0.14f, 0.12f, 0.85f);
+        append_fan(cf.uv_poly, fill, _batch_fill_points, _batch_fill_colors, _batch_fill_indices);
+    }
+    if (!_batch_fill_indices.is_empty()) {
+        RenderingServer::get_singleton()->canvas_item_add_triangle_array(
+            get_canvas_item(), _batch_fill_indices, _batch_fill_points, _batch_fill_colors);
     }
 
-    // 2. Wireframe
+    // Wireframe remains batched as two multiline commands.
     if (!_cached_sel_lines.is_empty())
         draw_multiline_colors(_cached_sel_lines, _cached_sel_colors, 1.2f / zoom);
     if (!_cached_unsel_lines.is_empty())
         draw_multiline_colors(_cached_unsel_lines, _cached_unsel_colors, 0.8f / zoom);
 
-    // 3. Face-center dots
+    // Batch every marker (face centers, vertex squares and vertex discs) into
+    // ONE triangle-array command. This replaces thousands of draw_rect / circle calls.
+    _batch_mark_points.clear();
+    _batch_mark_colors.clear();
+    _batch_mark_indices.clear();
+    auto append_rect = [&](const Vector2 &center, float half, const Color &color) {
+        const int base = _batch_mark_points.size();
+        _batch_mark_points.push_back(center + Vector2(-half, -half));
+        _batch_mark_points.push_back(center + Vector2( half, -half));
+        _batch_mark_points.push_back(center + Vector2( half,  half));
+        _batch_mark_points.push_back(center + Vector2(-half,  half));
+        for (int j = 0; j < 4; ++j) _batch_mark_colors.push_back(color);
+        _batch_mark_indices.push_back(base);
+        _batch_mark_indices.push_back(base + 1);
+        _batch_mark_indices.push_back(base + 2);
+        _batch_mark_indices.push_back(base);
+        _batch_mark_indices.push_back(base + 2);
+        _batch_mark_indices.push_back(base + 3);
+    };
+    auto append_disc = [&](const Vector2 &center, float radius, const Color &color) {
+        const int base = _batch_mark_points.size();
+        _batch_mark_points.push_back(center);
+        _batch_mark_colors.push_back(color);
+        constexpr int segments = 8;
+        for (int j = 0; j < segments; ++j) {
+            const float angle = 6.283185307179586f * (float)j / (float)segments;
+            _batch_mark_points.push_back(center + Vector2(cosf(angle), sinf(angle)) * radius);
+            _batch_mark_colors.push_back(color);
+        }
+        for (int j = 0; j < segments; ++j) {
+            _batch_mark_indices.push_back(base);
+            _batch_mark_indices.push_back(base + 1 + j);
+            _batch_mark_indices.push_back(base + 1 + ((j + 1) % segments));
+        }
+    };
+
     if (select_mode == VFXUVEditor::UV_SELECT_FACE) {
-        const float r = 2.5f / zoom;
+        const float half = 2.5f / zoom;
         for (int i = 0; i < _cached_face_dots.size(); ++i)
-            draw_rect(Rect2(_cached_face_dots[i] - Vector2(r, r), Vector2(r * 2.0f, r * 2.0f)), _cached_face_dot_colors[i]);
+            append_rect(_cached_face_dots[i], half, _cached_face_dot_colors[i]);
     }
 
-    // 4. UV vertices
     const float dot_radius = 4.0f / zoom;
     if (select_mode == VFXUVEditor::UV_SELECT_VERTEX) {
         for (int i = 0; i < _cached_vert_dots.size(); ++i) {
             const bool selected = _cached_vert_dot_colors[i].r > 0.5f;
-            if (selected) draw_circle(_cached_vert_dots[i], dot_radius, Color(1.0f, 0.45f, 0.08f));
-            else {
-                const float r = 1.5f / zoom;
-                draw_rect(Rect2(_cached_vert_dots[i] - Vector2(r, r), Vector2(r * 2.0f, r * 2.0f)), _cached_vert_dot_colors[i]);
-            }
+            if (selected)
+                append_disc(_cached_vert_dots[i], dot_radius, Color(1.0f, 0.45f, 0.08f));
+            else
+                append_rect(_cached_vert_dots[i], 1.5f / zoom, _cached_vert_dot_colors[i]);
         }
-        if (!_cached_vert_rings.is_empty())
-            draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f / zoom);
     } else {
         for (int i = 0; i < _cached_vert_dots.size(); ++i)
-            draw_circle(_cached_vert_dots[i], dot_radius, _cached_vert_dot_colors[i]);
-        if (!_cached_vert_rings.is_empty())
-            draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f / zoom);
+            append_disc(_cached_vert_dots[i], dot_radius, _cached_vert_dot_colors[i]);
     }
+    if (!_batch_mark_indices.is_empty()) {
+        RenderingServer::get_singleton()->canvas_item_add_triangle_array(
+            get_canvas_item(), _batch_mark_indices, _batch_mark_points, _batch_mark_colors);
+    }
+
+    if (!_cached_vert_rings.is_empty())
+        draw_multiline_colors(_cached_vert_rings, _cached_vert_ring_colors, 1.0f / zoom);
 
     draw_set_transform(Vector2(), 0.0f, Vector2(1.0f, 1.0f));
 
