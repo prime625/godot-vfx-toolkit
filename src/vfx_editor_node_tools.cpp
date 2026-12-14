@@ -531,8 +531,34 @@ void VFXEditorNode::merge_selected_geometry(int merge_mode, float distance,
     if (ids.size() < 2) return;
     std::sort(ids.begin(), ids.end());
 
-    const int preferred_active = (selected_vertex >= 0 &&
-        std::find(ids.begin(), ids.end(), selected_vertex) != ids.end()) ? selected_vertex : ids.front();
+    // Resolve the active component to a vertex in the selected merge set.
+    // Vertex mode uses the active vertex; Edge mode uses the first endpoint
+    // of the active edge; Face mode uses the first corner of the active face.
+    int preferred_active = -1;
+    if (edit_mode == MODE_VERTEX && selected_vertex >= 0 &&
+        std::find(ids.begin(), ids.end(), selected_vertex) != ids.end()) {
+        preferred_active = selected_vertex;
+    } else if (edit_mode == MODE_EDGE && selected_edge >= 0 &&
+               selected_edge < mesh->get_edge_count() && mesh->get_edges()[selected_edge] &&
+               !mesh->get_edges()[selected_edge]->deleted) {
+        int endpoint_a = -1, endpoint_b = -1;
+        mesh->get_edge_endpoints(selected_edge, endpoint_a, endpoint_b);
+        if (std::find(ids.begin(), ids.end(), endpoint_a) != ids.end()) preferred_active = endpoint_a;
+        else if (std::find(ids.begin(), ids.end(), endpoint_b) != ids.end()) preferred_active = endpoint_b;
+    } else if (edit_mode == MODE_FACE && selected_face >= 0 &&
+               selected_face < mesh->get_face_count() && mesh->get_faces()[selected_face] &&
+               !mesh->get_faces()[selected_face]->deleted) {
+        std::vector<vfx::HEVertex*> active_face_vertices;
+        mesh->get_face_vertices(selected_face, active_face_vertices);
+        for (vfx::HEVertex* vertex : active_face_vertices) {
+            if (vertex && !vertex->deleted &&
+                std::find(ids.begin(), ids.end(), (int)vertex->id) != ids.end()) {
+                preferred_active = (int)vertex->id;
+                break;
+            }
+        }
+    }
+    if (preferred_active < 0) preferred_active = ids.front();
 
     // By Distance welds only vertices within the requested threshold. It does
     // not collapse the entire selection into one point.
