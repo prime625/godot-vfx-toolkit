@@ -26,7 +26,7 @@ static bool gizmo_ray_axis_parameter(const Vector3 &ray_origin, const Vector3 &r
     // At near-parallel angles the axis projects to almost a point on screen;
     // there is no reliable unique closest-point solution.
     if (denominator < 0.0004f) return false;
-    out_parameter = (a.dot(w) + da * d.dot(w)) / denominator;
+    out_parameter = (a.dot(w) - da * d.dot(w)) / denominator;
     return std::isfinite(out_parameter);
 }
 
