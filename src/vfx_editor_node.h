@@ -197,6 +197,9 @@ private:
     Vector3 gizmo_drag_start_scale;
     Plane gizmo_drag_plane;
     Vector3 gizmo_drag_start_point;
+    Vector3 gizmo_drag_axis_direction;
+    float gizmo_drag_axis_start_parameter = 0.0f;
+    bool gizmo_drag_axis_parameter_valid = false;
     Vector3 gizmo_drag_initial_vector;   // <-- NEW: for rotation drag
     bool gizmo_is_trackball = false;     // <-- NEW
     float gizmo_rotation_angle = 0.0f;   // <-- NEW: accumulated angle for display
