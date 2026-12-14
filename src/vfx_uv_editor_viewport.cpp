@@ -24,6 +24,10 @@ void VFXUVEditorViewport::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_select_mode", "mode"), &VFXUVEditorViewport::set_select_mode);
     ClassDB::bind_method(D_METHOD("get_select_mode"), &VFXUVEditorViewport::get_select_mode);
 
+    ADD_SIGNAL(MethodInfo("uv_edit_committed",
+        PropertyInfo(Variant::OBJECT, "before_mesh"),
+        PropertyInfo(Variant::OBJECT, "after_mesh")));
+
     ClassDB::bind_integer_constant(get_class_static(), "", "TOOL_SELECT", TOOL_SELECT);
     ClassDB::bind_integer_constant(get_class_static(), "", "TOOL_TRANSLATE", TOOL_TRANSLATE);
     ClassDB::bind_integer_constant(get_class_static(), "", "TOOL_ROTATE", TOOL_ROTATE);
@@ -261,6 +265,29 @@ void VFXUVEditorViewport::_on_left_up(const Vector2& p_pos) {
         queue_redraw();
     }
     if (_is_transforming) {
+        // UV changes are applied live while dragging. Commit one immutable pair
+        // of full-fidelity mesh snapshots when the gesture ends so the shared
+        // GDScript history can undo the entire drag as a single action.
+        bool changed = false;
+        if (uv_editor.is_valid() && _transform_before_snapshot.is_valid()) {
+            for (const auto& pair : _transform_starts) {
+                const Vector2 current = uv_editor->get_uv_vert(pair.first);
+                if (current.distance_squared_to(pair.second) > 0.00000001f) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) {
+                Ref<VFXMesh> current_mesh = uv_editor->get_mesh();
+                if (current_mesh.is_valid()) {
+                    Ref<VFXMesh> after_snapshot = current_mesh->duplicate_mesh();
+                    if (after_snapshot.is_valid()) {
+                        emit_signal("uv_edit_committed", _transform_before_snapshot, after_snapshot);
+                    }
+                }
+            }
+        }
+        _transform_before_snapshot.unref();
         _is_transforming = false;
         _transform_starts.clear();
         queue_redraw();
@@ -298,6 +325,11 @@ void VFXUVEditorViewport::_begin_transform(const Vector2& p_uv) {
         center /= (float)sel.size();
     }
     _transform_pivot = center;
+    _transform_before_snapshot.unref();
+    Ref<VFXMesh> source_mesh = uv_editor->get_mesh();
+    if (source_mesh.is_valid()) {
+        _transform_before_snapshot = source_mesh->duplicate_mesh();
+    }
     for (int i = 0; i < sel.size(); i++) {
         int idx = sel[i];
         _transform_starts[idx] = uv_editor->get_uv_vert(idx);
@@ -352,8 +384,14 @@ void VFXUVEditorViewport::_zoom_at(const Vector2& p_screen_pos, float p_factor) 
 }
 
 void VFXUVEditorViewport::_cancel_single_touch_actions() {
+    // Do not silently lose history when a touch gesture transitions into
+    // navigation after UVs have already been changed.
+    if (_is_transforming) {
+        _on_left_up(Vector2());
+    }
     _is_selecting = false;
     _is_transforming = false;
+    _transform_before_snapshot.unref();
     _transform_starts.clear();
     queue_redraw();
 }
