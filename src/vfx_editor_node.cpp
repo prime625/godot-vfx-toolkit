@@ -1919,7 +1919,6 @@ void VFXEditorNode::restore_gizmo_undo_state(const Dictionary& state) {
     " has_kind=", state.has("kind"),
     " keys=", state.keys()
     );
-}
 
 
     if (kind == "mesh") {
