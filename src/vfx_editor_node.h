@@ -71,6 +71,15 @@ public:
         SELECTION_MODE_LOOP = 2,
     };
 
+    // Merge Selected operation modes. Cursor position is supplied in the
+    // active mesh's local coordinate space.
+    enum MergeMode {
+        MERGE_AT_CENTER = 0,
+        MERGE_AT_CURSOR = 1,
+        MERGE_AT_ACTIVE = 2,
+        MERGE_BY_DISTANCE = 3,
+    };
+
     enum FalloffMode {
         FALLOFF_SMOOTH = 0,
         FALLOFF_SPHERE = 1,
@@ -378,6 +387,9 @@ public:
     void bevel_selection(float amount);
     void knife_selection(const Vector3& p0, const Vector3& p1);
     void merge_selected_vertices(bool at_active = false);
+    bool join_selected_objects();
+    void merge_selected_geometry(int merge_mode = MERGE_AT_CENTER, float distance = 0.001f,
+                                 const Vector3& cursor_position = Vector3());
     void dissolve_selected_edges();
     void select_edge_loop();
     void select_edge_ring();
