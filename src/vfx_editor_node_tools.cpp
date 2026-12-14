@@ -329,35 +329,272 @@ void VFXEditorNode::knife_selection(const Vector3& p0, const Vector3& p1) {
     _update_gizmo_for_selection();
 }
 
-// Merge selected vertices into a single vertex. The default is Blender-style
-// Merge at Center; at_active keeps the active/first selected vertex position.
-void VFXEditorNode::merge_selected_vertices(bool at_active) {
-    if (mesh.is_null() || edit_mode != MODE_VERTEX || selected_vertices.size() < 2) return;
-    std::vector<int> ids(selected_vertices.begin(), selected_vertices.end());
-    std::sort(ids.begin(), ids.end());
-    int keep = selected_vertex >= 0 && selected_vertices.count(selected_vertex) ? selected_vertex : ids.front();
-    Vector3 target = mesh->get_vertex_position(keep);
-    if (!at_active) {
-        target = Vector3();
-        int count = 0;
-        for (int id : ids) {
-            if (id < 0 || id >= mesh->get_vertex_count() || mesh->get_vertices()[id]->deleted) continue;
-            target += mesh->get_vertex_position(id);
-            count++;
+// Join selected static mesh objects into the active mesh object. Geometry is
+// transformed from each source object's world space into the active object's
+// local space before it is appended, so the joined result does not jump.
+// This first implementation intentionally rejects skinned objects and
+// multi-material joins: both require per-object skeleton/material-slot
+// remapping, which this single-mesh data model does not currently represent.
+bool VFXEditorNode::join_selected_objects() {
+    if (edit_mode != MODE_OBJECT || scene.is_null() || active_scene_node.is_null())
+        return false;
+    if (selected_scene_nodes.size() < 2 || active_scene_node->get_node_type() != VFXSceneNode::NODE_MESH ||
+        active_scene_node->get_mesh().is_null())
+        return false;
+
+    const Ref<VFXSceneNode> active = active_scene_node;
+    const VFXSceneNode* common_parent = active->get_parent_node();
+    const Transform3D active_inverse = active->get_global_transform().affine_inverse();
+    Ref<VFXMesh> active_mesh = active->get_mesh();
+    Ref<Material> active_material = active_mesh->get_material();
+    Ref<Material> joined_material = active_material;
+    Ref<VFXMesh> combined = active_mesh->duplicate_mesh();
+    if (combined.is_null()) return false;
+
+    std::vector<Ref<VFXSceneNode>> sources;
+    for (const Ref<VFXSceneNode>& node : selected_scene_nodes) {
+        if (node.is_null() || node == active) continue;
+        // Joining parent/child selections would silently discard child
+        // hierarchy. Keep this operation predictable by requiring siblings
+        // and leaf mesh nodes for now.
+        if (node->get_node_type() != VFXSceneNode::NODE_MESH || node->get_mesh().is_null() ||
+            node->get_parent_node() != common_parent || node->get_child_count() != 0 ||
+            node->has_skin() || node->has_skeleton())
+            return false;
+        Ref<VFXMesh> source_mesh = node->get_mesh();
+        Ref<Material> source_material = source_mesh->get_material();
+        if (source_material.is_valid()) {
+            if (joined_material.is_valid() && source_material != joined_material)
+                return false;
+            joined_material = source_material;
         }
-        if (count < 2) return;
-        target /= (float)count;
+        if (node->has_animator()) return false;
+        sources.push_back(node);
     }
-    // Merge sequentially into the retained vertex. Reverse order keeps IDs stable.
-    for (int i = (int)ids.size() - 1; i >= 0; --i) {
-        int id = ids[i];
-        if (id == keep || id < 0 || id >= mesh->get_vertex_count()) continue;
-        if (!mesh->get_vertices()[id]->deleted) mesh->merge_vertices(keep, id);
+    if (sources.empty() || active->has_skin() || active->has_skeleton() || active->has_animator())
+        return false;
+
+    // Keep the active object's material when present. If it has no material,
+    // adopt the first source material; subsequent incompatible materials are
+    // rejected above rather than being silently lost.
+    if (joined_material.is_valid()) combined->set_material(joined_material);
+
+    for (const Ref<VFXSceneNode>& node : sources) {
+        Ref<VFXMesh> source_mesh = node->get_mesh();
+        const Transform3D source_to_active = active_inverse * node->get_global_transform();
+        const Basis normal_basis = source_to_active.basis.inverse().transposed();
+
+        // Ensure destination UV layers exist before copying face-corner data.
+        while (combined->get_uv_layer_count() < source_mesh->get_uv_layer_count())
+            combined->add_uv_layer();
+
+        std::vector<int> vertex_map(source_mesh->get_vertex_count(), -1);
+        const auto& source_vertices = source_mesh->get_vertices();
+        for (int vi = 0; vi < (int)source_vertices.size(); ++vi) {
+            const vfx::HEVertex* vertex = source_vertices[vi];
+            if (!vertex || vertex->deleted) continue;
+            const int new_id = combined->add_vertex(
+                source_to_active.xform(vertex->position), vertex->uv, vertex->color);
+            vertex_map[vi] = new_id;
+            Vector3 transformed_normal = normal_basis.xform(vertex->normal);
+            if (transformed_normal.length_squared() > 1e-12f)
+                combined->set_vertex_normal(new_id, transformed_normal.normalized());
+        }
+
+        const auto& source_faces = source_mesh->get_faces();
+        for (int fi = 0; fi < (int)source_faces.size(); ++fi) {
+            const vfx::HEFace* face = source_faces[fi];
+            if (!face || face->deleted) continue;
+            std::vector<vfx::HEVertex*> face_vertices;
+            source_mesh->get_face_vertices(fi, face_vertices);
+            if (face_vertices.size() < 3) continue;
+
+            std::vector<int> polygon;
+            polygon.reserve(face_vertices.size());
+            bool valid = true;
+            for (vfx::HEVertex* vertex : face_vertices) {
+                if (!vertex || vertex->id >= vertex_map.size() || vertex_map[vertex->id] < 0) {
+                    valid = false;
+                    break;
+                }
+                polygon.push_back(vertex_map[vertex->id]);
+            }
+            if (!valid) continue;
+
+            // The current editable mesh builder exposes triangle/quad face
+            // constructors. Preserve quads; triangulate larger polygons as a
+            // fan while retaining their corner UVs on each generated face.
+            const int uv_layer_count = source_mesh->get_uv_layer_count();
+            std::vector<PackedVector2Array> source_uvs_by_layer(uv_layer_count);
+            for (int layer = 0; layer < uv_layer_count; ++layer)
+                source_uvs_by_layer[layer] = source_mesh->get_face_uvs(layer, fi);
+
+            auto append_face_uvs = [&](int destination_face, const std::vector<int>& corners) {
+                for (int layer = 0; layer < uv_layer_count; ++layer) {
+                    PackedVector2Array uvs;
+                    const PackedVector2Array& src_uvs = source_uvs_by_layer[layer];
+                    for (int corner : corners) {
+                        if (corner >= 0 && corner < src_uvs.size()) uvs.append(src_uvs[corner]);
+                    }
+                    if (uvs.size() == (int)corners.size())
+                        combined->set_face_uvs(layer, destination_face, uvs);
+                }
+            };
+
+            if (polygon.size() == 3) {
+                const int new_face = combined->get_face_count();
+                combined->add_triangle(polygon[0], polygon[1], polygon[2]);
+                append_face_uvs(new_face, {0, 1, 2});
+            } else if (polygon.size() == 4) {
+                const int new_face = combined->get_face_count();
+                combined->add_quad(polygon[0], polygon[1], polygon[2], polygon[3]);
+                append_face_uvs(new_face, {0, 1, 2, 3});
+            } else {
+                for (size_t corner = 1; corner + 1 < polygon.size(); ++corner) {
+                    const int new_face = combined->get_face_count();
+                    combined->add_triangle(polygon[0], polygon[corner], polygon[corner + 1]);
+                    append_face_uvs(new_face, {0, (int)corner, (int)corner + 1});
+                }
+            }
+        }
     }
-    mesh->set_vertex_position(keep, target);
-    clear_selection();
-    selected_vertices.insert(keep);
-    selected_vertex = keep;
+
+    combined->link_twins();
+    combined->recalculate_normals();
+    combined->recalculate_bounds();
+    active->set_mesh(combined);
+    set_vfx_mesh(combined);
+
+    // Remove only after geometry has been copied successfully. The active
+    // node remains in the scene and retains its original object transform.
+    for (const Ref<VFXSceneNode>& node : sources)
+        scene->delete_node(node);
+
+    set_active_scene_node(active);
+    _update_scene_visual_transforms();
+    mark_scene_dirty();
+    return true;
+}
+
+// Blender-style Merge Selected. The selected component type determines which
+// vertices participate: vertex IDs directly, edge endpoints, or all vertices
+// belonging to selected faces. The mesh is always edited in its local space.
+void VFXEditorNode::merge_selected_vertices(bool at_active) {
+    merge_selected_geometry(at_active ? MERGE_AT_ACTIVE : MERGE_AT_CENTER);
+}
+
+void VFXEditorNode::merge_selected_geometry(int merge_mode, float distance,
+                                             const Vector3& cursor_position) {
+    if (mesh.is_null() || edit_mode == MODE_OBJECT) return;
+
+    std::vector<int> ids;
+    auto add_id = [&ids](int id) {
+        if (id >= 0 && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+    };
+
+    if (edit_mode == MODE_VERTEX) {
+        for (int id : selected_vertices) add_id(id);
+        if (selected_vertex >= 0) add_id(selected_vertex);
+    } else if (edit_mode == MODE_EDGE) {
+        for (int edge_id : selected_edges) {
+            if (edge_id < 0 || edge_id >= mesh->get_edge_count()) continue;
+            if (mesh->get_edges()[edge_id]->deleted) continue;
+            int a = -1, b = -1;
+            mesh->get_edge_endpoints(edge_id, a, b);
+            add_id(a);
+            add_id(b);
+        }
+        if (selected_edge >= 0 && selected_edge < mesh->get_edge_count() &&
+            !mesh->get_edges()[selected_edge]->deleted) {
+            int a = -1, b = -1;
+            mesh->get_edge_endpoints(selected_edge, a, b);
+            add_id(a);
+            add_id(b);
+        }
+    } else if (edit_mode == MODE_FACE) {
+        std::vector<int> face_ids(selected_faces.begin(), selected_faces.end());
+        if (selected_face >= 0 && std::find(face_ids.begin(), face_ids.end(), selected_face) == face_ids.end())
+            face_ids.push_back(selected_face);
+        for (int face_id : face_ids) {
+            if (face_id < 0 || face_id >= mesh->get_face_count()) continue;
+            if (mesh->get_faces()[face_id]->deleted) continue;
+            std::vector<vfx::HEVertex*> face_vertices;
+            mesh->get_face_vertices(face_id, face_vertices);
+            for (vfx::HEVertex* vertex : face_vertices) if (vertex && !vertex->deleted)
+                add_id((int)vertex->id);
+        }
+    }
+
+    ids.erase(std::remove_if(ids.begin(), ids.end(), [this](int id) {
+        return id < 0 || id >= mesh->get_vertex_count() || mesh->get_vertices()[id]->deleted;
+    }), ids.end());
+    if (ids.size() < 2) return;
+    std::sort(ids.begin(), ids.end());
+
+    const int preferred_active = (selected_vertex >= 0 &&
+        std::find(ids.begin(), ids.end(), selected_vertex) != ids.end()) ? selected_vertex : ids.front();
+
+    // By Distance welds only vertices within the requested threshold. It does
+    // not collapse the entire selection into one point.
+    if (merge_mode == MERGE_BY_DISTANCE) {
+        if (distance <= 0.0f) return;
+        std::vector<int> parent(ids.size());
+        for (size_t i = 0; i < parent.size(); ++i) parent[i] = (int)i;
+        auto find_root = [&parent](int x) {
+            int r = x;
+            while (parent[r] != r) r = parent[r];
+            while (parent[x] != x) { int n = parent[x]; parent[x] = r; x = n; }
+            return r;
+        };
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const Vector3 pi = mesh->get_vertex_position(ids[i]);
+            for (size_t j = i + 1; j < ids.size(); ++j) {
+                if (pi.distance_to(mesh->get_vertex_position(ids[j])) <= distance) {
+                    int ri = find_root((int)i), rj = find_root((int)j);
+                    if (ri != rj) parent[rj] = ri;
+                }
+            }
+        }
+        std::vector<std::vector<int>> groups(ids.size());
+        for (size_t i = 0; i < ids.size(); ++i) groups[find_root((int)i)].push_back(ids[i]);
+        bool changed = false;
+        int survivor = -1;
+        for (const auto& group : groups) {
+            if (group.size() < 2) continue;
+            int keep = group.front();
+            Vector3 average;
+            for (int id : group) average += mesh->get_vertex_position(id);
+            average /= (float)group.size();
+            for (size_t i = 1; i < group.size(); ++i)
+                mesh->merge_vertices(keep, group[i]);
+            mesh->set_vertex_position(keep, average);
+            if (survivor < 0) survivor = keep;
+            changed = true;
+        }
+        if (!changed) return;
+        clear_selection();
+        if (survivor >= 0) { selected_vertices.insert(survivor); selected_vertex = survivor; }
+    } else {
+        const int keep = (merge_mode == MERGE_AT_ACTIVE) ? preferred_active : ids.front();
+        Vector3 target;
+        if (merge_mode == MERGE_AT_CURSOR) {
+            target = cursor_position;
+        } else if (merge_mode == MERGE_AT_ACTIVE) {
+            target = mesh->get_vertex_position(keep);
+        } else {
+            for (int id : ids) target += mesh->get_vertex_position(id);
+            target /= (float)ids.size();
+        }
+        for (int id : ids) {
+            if (id != keep && !mesh->get_vertices()[id]->deleted)
+                mesh->merge_vertices(keep, id);
+        }
+        mesh->set_vertex_position(keep, target);
+        clear_selection();
+        selected_vertices.insert(keep);
+        selected_vertex = keep;
+    }
+
     if (auto_update) _update_godot_mesh();
     _build_selection_mesh();
     _update_gizmo_for_selection();
