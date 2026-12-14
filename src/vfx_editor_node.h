@@ -553,6 +553,7 @@ VARIANT_ENUM_CAST(VFXEditorNode::GizmoMode);
 VARIANT_ENUM_CAST(VFXEditorNode::GizmoAxis);
 VARIANT_ENUM_CAST(VFXEditorNode::EditMode);
 VARIANT_ENUM_CAST(VFXEditorNode::SelectionMode);
+VARIANT_ENUM_CAST(VFXEditorNode::MergeMode);
 VARIANT_ENUM_CAST(VFXEditorNode::FalloffMode);
 
 #endif
